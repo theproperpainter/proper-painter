@@ -10,6 +10,19 @@ interface ContactPayload {
   jobState?: unknown
   jobZip?: unknown
   message?: unknown
+  website?: unknown
+  fillMs?: unknown
+  turnstileToken?: unknown
+}
+
+const GENERIC_FAILURE =
+  'Something went wrong sending your message. Please try again or call us directly.'
+const INTAKE_TIMEOUT_MS = 15_000
+
+function clientIpOf(request: Request): string {
+  const forwarded = request.headers.get('x-forwarded-for')
+  const first = forwarded?.split(',')[0]?.trim()
+  return first || request.headers.get('x-real-ip')?.trim() || ''
 }
 
 function isValidEmail(email: string): boolean {
@@ -49,6 +62,53 @@ export async function POST(request: Request) {
   }
   if (!isValidEmail(email)) {
     return NextResponse.json({ error: 'Please enter a valid email address.' }, { status: 400 })
+  }
+
+  const intakeUrl = process.env.APP_INTAKE_URL
+  if (intakeUrl) {
+    const intakeKey = process.env.WEB_QUOTE_INTAKE_KEY
+    if (!intakeKey) {
+      console.error('WEB_QUOTE_INTAKE_KEY is not configured — contact form cannot deliver leads.')
+      return NextResponse.json(
+        { error: 'Sorry, this form is temporarily unavailable. Please call or email us directly.' },
+        { status: 500 }
+      )
+    }
+    const fillMs = typeof body.fillMs === 'number' && Number.isFinite(body.fillMs) ? body.fillMs : 0
+    try {
+      const appResponse = await fetch(intakeUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-intake-key': intakeKey },
+        body: JSON.stringify({
+          firstName,
+          lastName,
+          email,
+          phone,
+          jobAddress,
+          jobCity,
+          jobState,
+          jobZip,
+          message,
+          website: typeof body.website === 'string' ? body.website : '',
+          fillMs,
+          turnstileToken: str(body.turnstileToken),
+          clientIp: clientIpOf(request),
+          requestId: crypto.randomUUID(),
+        }),
+        signal: AbortSignal.timeout(INTAKE_TIMEOUT_MS),
+      })
+      if (appResponse.ok) return NextResponse.json({ success: true })
+      if (appResponse.status === 400 || appResponse.status === 429) {
+        const result = await appResponse.json().catch(() => null)
+        if (result && typeof result.error === 'string' && result.error) {
+          return NextResponse.json({ error: result.error }, { status: appResponse.status })
+        }
+      }
+      console.error(`App intake responded with ${appResponse.status}`)
+    } catch (err) {
+      console.error('Failed to forward contact form submission to the app', (err as Error)?.name)
+    }
+    return NextResponse.json({ error: GENERIC_FAILURE }, { status: 502 })
   }
 
   const webhookUrl = process.env.ZAPIER_WEBHOOK_URL

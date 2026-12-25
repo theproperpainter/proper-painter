@@ -1,6 +1,17 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+
+const TURNSTILE_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+
+interface TurnstileApi {
+  render: (el: HTMLElement, opts: { sitekey: string; callback: (token: string) => void; 'expired-callback'?: () => void }) => string
+  reset: (id?: string) => void
+}
+
+function turnstileApi(): TurnstileApi | undefined {
+  return (window as unknown as { turnstile?: TurnstileApi }).turnstile
+}
 
 const fieldClass =
   'mt-1 w-full border-b border-gray-800 bg-transparent py-2 text-foreground placeholder:text-gray-600 focus:border-foreground focus:outline-none transition-colors'
@@ -12,6 +23,55 @@ type Status = 'idle' | 'submitting' | 'success' | 'error'
 export default function ContactForm() {
   const [status, setStatus] = useState<Status>('idle')
   const [errorMessage, setErrorMessage] = useState('')
+  const openedAt = useRef(0)
+  const tokenRef = useRef('')
+  const widgetRef = useRef<HTMLDivElement>(null)
+  const widgetId = useRef<string | undefined>(undefined)
+  const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY
+
+  useEffect(() => {
+    openedAt.current = Date.now()
+  }, [])
+
+  useEffect(() => {
+    if (!siteKey) return
+    let cancelled = false
+    function mount() {
+      const api = turnstileApi()
+      if (cancelled || !api || !widgetRef.current || widgetId.current !== undefined) return
+      widgetId.current = api.render(widgetRef.current, {
+        sitekey: siteKey as string,
+        callback: (token) => {
+          tokenRef.current = token
+        },
+        'expired-callback': () => {
+          tokenRef.current = ''
+        },
+      })
+    }
+    if (turnstileApi()) {
+      mount()
+    } else {
+      let script = document.querySelector<HTMLScriptElement>('script[data-turnstile]')
+      if (!script) {
+        script = document.createElement('script')
+        script.src = TURNSTILE_SRC
+        script.async = true
+        script.defer = true
+        script.dataset.turnstile = 'true'
+        document.head.appendChild(script)
+      }
+      script.addEventListener('load', mount)
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [siteKey])
+
+  function resetWidget() {
+    tokenRef.current = ''
+    if (widgetId.current !== undefined) turnstileApi()?.reset(widgetId.current)
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -30,6 +90,9 @@ export default function ContactForm() {
       jobState: data.get('jobState'),
       jobZip: data.get('jobZip'),
       message: data.get('message'),
+      website: data.get('website') ?? '',
+      fillMs: Math.max(0, Date.now() - openedAt.current),
+      turnstileToken: tokenRef.current,
     }
 
     try {
@@ -45,6 +108,7 @@ export default function ContactForm() {
       setStatus('success')
       form.reset()
     } catch (err) {
+      resetWidget()
       setStatus('error')
       setErrorMessage(
         err instanceof Error ? err.message : 'Something went wrong sending your message.'
@@ -155,6 +219,13 @@ export default function ContactForm() {
         </label>
         <textarea id="message" name="message" rows={4} required className={`${fieldClass} resize-none`} />
       </div>
+      <div
+        aria-hidden="true"
+        style={{ position: 'absolute', left: '-10000px', width: '1px', height: '1px', overflow: 'hidden' }}
+      >
+        <input name="website" type="text" tabIndex={-1} autoComplete="off" defaultValue="" />
+      </div>
+      {siteKey && <div ref={widgetRef} />}
       {status === 'error' && (
         <p role="alert" className="text-sm text-gray-300">
           {errorMessage}
