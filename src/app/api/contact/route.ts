@@ -68,7 +68,7 @@ export async function POST(request: Request) {
   if (intakeUrl) {
     const intakeKey = process.env.WEB_QUOTE_INTAKE_KEY
     if (!intakeKey) {
-      console.error('WEB_QUOTE_INTAKE_KEY is not configured — contact form cannot deliver leads.')
+      console.error('WEB_QUOTE_INTAKE_KEY is not configured - contact form cannot deliver leads.')
       return NextResponse.json(
         { error: 'Sorry, this form is temporarily unavailable. Please call or email us directly.' },
         { status: 500 }
